@@ -1,0 +1,80 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.0.0)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Publish Release (MinGW-w64 x64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up MSYS2 (MINGW64)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-ninja
+
+      - name: Build static Release binaries
+        shell: msys2 {0}
+        run: |
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+          ./build/SWFreezeCtrl.exe --self-test
+          ./build/SWFreezeGui.exe --smoke-test
+
+      - name: Package zip & checksums
+        id: pkg
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch" -and "${{ inputs.tag }}" -ne "") {
+            "${{ inputs.tag }}"
+          } else {
+            "${{ github.ref_name }}"
+          }
+          $pkgDir = "dist/SWFreezeCtrl-$tag-win-x64"
+          New-Item -ItemType Directory -Force -Path $pkgDir | Out-Null
+          Copy-Item build/SWFreezeCtrl.exe, build/SWFreezeGui.exe, README.md, LICENSE, DISCLAIMER.md -Destination $pkgDir
+          $zipPath = "dist/SWFreezeCtrl-$tag-win-x64.zip"
+          Compress-Archive -Path "$pkgDir/*" -DestinationPath $zipPath -Force
+          $hashLines = Get-ChildItem $zipPath, build/SWFreezeCtrl.exe, build/SWFreezeGui.exe | ForEach-Object {
+            $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$h  $($_.Name)"
+          }
+          $hashLines | Set-Content -Path "dist/SHA256SUMS.txt" -Encoding ascii
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "zip=$zipPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/') || inputs.tag != ''
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.pkg.outputs.tag }}
+          generate_release_notes: true
+          body: |
+            > ⚠️ **免责声明**：本工具仅供学习交流、安全研究与技术探索之用，严禁用于生产环境。使用前请完整阅读压缩包内或仓库根目录的 [DISCLAIMER.md](./DISCLAIMER.md)。
+            
+            ### 产物说明
+            - `SWFreezeCtrl.exe`：x64 命令行控制工具（零外部依赖静态链接）
+            - `SWFreezeGui.exe`：x64 原生 Win32 图形界面工具（零外部依赖静态链接）
+            - `SHA256SUMS.txt`：产物 SHA256 校验值
+          files: |
+            ${{ steps.pkg.outputs.zip }}
+            dist/SHA256SUMS.txt

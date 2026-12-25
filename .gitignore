@@ -1,0 +1,33 @@
+# Build artifacts
+build/
+out/
+dist/
+cmake-build-*/
+CMakeUserPresets.json
+
+# Binaries & intermediate files
+*.exe
+*.dll
+*.sys
+*.lib
+*.a
+*.o
+*.obj
+*.res
+*.pdb
+*.ilk
+*.exp
+*.map
+
+# Local configs & backups
+*.bak
+*.config
+*.log
+
+# IDE / Editor
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.swp
