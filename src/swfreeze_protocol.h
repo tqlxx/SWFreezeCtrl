@@ -36,6 +36,8 @@ inline constexpr uint32_t IOCTL_SWFREEZE_SET_DRIVER_IMAGE_INFO  = 0x80002054u;
 inline constexpr uint32_t IOCTL_SWFREEZE_GET_BSOD_INFO          = 0x80002058u;
 inline constexpr uint32_t IOCTL_SWFREEZE_GET_THREAD_IDS         = 0x8000205Cu;
 inline constexpr uint32_t IOCTL_SWFREEZE_GET_REDIRECT_DATA      = 0x80002060u;
+// v2.7.4.2370 新增：查询驱动支持的 VolumeInfo.config 版本 (输出 1024 B，out[0] = 2)
+inline constexpr uint32_t IOCTL_SWFREEZE_GET_VOL_CONFIG_VERSION = 0x80002064u;
 // [高危] 仅作协议常量声明：驱动内部直接对空指针写入 0 触发内核 BSOD，CLI 不开放调用。
 inline constexpr uint32_t IOCTL_SWFREEZE_TRIGGER_BSOD           = 0x80002190u;
 inline constexpr uint32_t IOCTL_SWFREEZE_FLUSH_WPP_LOG          = 0x80002194u;
@@ -49,7 +51,8 @@ inline constexpr uint32_t IOCTL_DISKFLT_NOTIFY_START_MON        = 0x80002320u;
 inline constexpr uint32_t IOCTL_DISKFLT_GET_STACK_FRAME         = 0x80002324u;
 inline constexpr uint32_t IOCTL_DISKFLT_NOTIFY_CREATE_EVENT     = 0x80002328u;
 inline constexpr uint32_t IOCTL_DISKFLT_TEST_STACK_FRAME        = 0x8000232Cu;
-// [内核内部接口] 仅作协议常量声明：入参 _LOWER_START_MON 含内核态位图指针，用户态勿调用。
+// [内核内部接口] 仅作协议常量声明：入参 _LOWER_START_MON 含内核态位图指针
+// （v2.0 为 0xB0 B，v2.1/v2.7 为 0xC0 B），用户态勿调用。
 inline constexpr uint32_t IOCTL_DISKFLT_SET_MON_BITMAP          = 0x80002330u;
 inline constexpr uint32_t IOCTL_DISKFLT_CAPTURE_THREAD_STACK    = 0x80002334u;
 
@@ -90,7 +93,18 @@ struct SWFreezeProtectInfo {
     int32_t  bNeedUnFreeze;              // @ 113
     uint16_t updateRebootCount;          // @ 117
     char     startupTime[20];            // @ 119
-    uint8_t  reserve[885];               // @ 139
+    // 以下 4 个字段为 v2.7.4.2370 (配置版本 v2) 新增；v2.0/v2.1 为全 0 保留区
+    uint8_t  configVersion;              // @ 139 (0x8B): 0=旧版 v0/v1, 1=UnfreezeThis, 2=v2.7.4+
+    uint32_t readytoProtectVolumeV2;     // @ 140 (0x8C): configVersion >= 1 时新版驱动仅读此字段
+    uint32_t updatingTimeSet;            // @ 144 (0x90): 非 0 表示启用临时免保护/维护窗口
+    uint32_t updatingTimeNotAfter;       // @ 148 (0x94): 维护窗口截止 Unix 时间戳（秒）
+    uint8_t  reserve[872];               // @ 152 (0x98)
+};
+
+// 0x80002064 输出 (1024 B): 驱动支持的 VolumeInfo.config 版本
+struct SWFreezeVolConfigVersion {
+    uint8_t  version;                    // @ 0: v2.7.4.2370 返回 2
+    uint8_t  reserve[1023];              // @ 1
 };
 
 // _BSOD_INFO: bsodt.config 与 0x80002058 输出 (1024 B)
@@ -291,6 +305,12 @@ static_assert(offsetof(SWFreezeProtectInfo, bNeedFreeze) == 109, "offset mismatc
 static_assert(offsetof(SWFreezeProtectInfo, bNeedUnFreeze) == 113, "offset mismatch");
 static_assert(offsetof(SWFreezeProtectInfo, updateRebootCount) == 117, "offset mismatch");
 static_assert(offsetof(SWFreezeProtectInfo, startupTime) == 119, "offset mismatch");
+static_assert(offsetof(SWFreezeProtectInfo, configVersion) == 139, "offset mismatch");
+static_assert(offsetof(SWFreezeProtectInfo, readytoProtectVolumeV2) == 140, "offset mismatch");
+static_assert(offsetof(SWFreezeProtectInfo, updatingTimeSet) == 144, "offset mismatch");
+static_assert(offsetof(SWFreezeProtectInfo, updatingTimeNotAfter) == 148, "offset mismatch");
+
+static_assert(sizeof(SWFreezeVolConfigVersion) == 1024, "SWFreezeVolConfigVersion size mismatch");
 
 static_assert(sizeof(SWFreezeBsodInfo) == 1024, "SWFreezeBsodInfo size mismatch");
 static_assert(offsetof(SWFreezeBsodInfo, bsodTime) == 16, "offset mismatch");

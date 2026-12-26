@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -59,10 +60,11 @@ void PrintUsage() {
         "  alb-stacks                循环出队并打印捕获到的调用栈帧 (0x80002324)\n"
         "  alb-test-stack            触发下层驱动调用栈自测 (0x8000232C)\n"
         "  alb-capture-tid <tid>     对指定线程 ID 触发 Special APC 调用栈捕获 (0x80002334)\n\n"
-        "【VolumeInfo.config 离线/重启生效配置】\n"
-        "  config-read [path]        读取并校验 VolumeInfo.config\n"
-        "  config-freeze <on|off> [path]     切换冻结开关并重算 MD5（重启生效）\n"
-        "  config-volumes <drives> [path]    设置待保护卷 (如 C、CD、none) 并重算 MD5（重启生效）\n\n"
+        "【VolumeInfo.config 离线/重启生效配置（兼容 v2.0 / v2.1 / v2.7+）】\n"
+        "  config-read [path]        读取并校验 VolumeInfo.config（含 v2 字段解析）\n"
+        "  config-freeze <on|off> [path]              切换冻结开关并重算 MD5（重启生效）\n"
+        "  config-volumes <drives> [path] [--v1|--v2] 设置待保护卷 (如 C、CD、none)，默认双兼容写入\n"
+        "  config-updating-time <off|minutes> [path]  设置 v2.7+ 临时维护免保护窗口（重启生效）\n\n"
         "【其他】\n"
         "  --self-test               离线自检（结构体布局、MD5 向量、掩码转换与配置编解码）\n"
         "  --help / -h               显示本帮助信息\n";
@@ -83,12 +85,23 @@ void PrintServiceInfo(const char* label, const swf::ServiceInfo& info) {
 }
 
 void PrintProtectInfo(const swf::SWFreezeProtectInfo& p, bool md5Ok) {
+    const uint32_t effectiveVol = swf::VolumeConfigManager::GetEffectiveProtectVolume(p);
     std::cout << "  MD5 (文件头):     " << swf::BytesToHex(p.md5, 16)
               << (md5Ok ? " [校验通过]" : " [校验失败!]") << "\n";
-    std::cout << "  待保护卷掩码:     0x" << std::hex << p.readytoProtectVolume << std::dec
+    std::cout << "  configVersion:    " << static_cast<unsigned>(p.configVersion)
+              << (p.configVersion >= 2 ? " (新版 v2.7+)" : (p.configVersion == 1 ? " (过渡版 v1)" : " (旧版 v2.0/v2.1)"))
+              << "\n";
+    std::cout << "  生效待保护卷:     0x" << std::hex << effectiveVol << std::dec
+              << " (" << swf::VolumeConfigManager::FormatVolumeMask(effectiveVol) << ")\n";
+    std::cout << "  待保护卷(@0x10):  0x" << std::hex << p.readytoProtectVolume << std::dec
               << " (" << swf::VolumeConfigManager::FormatVolumeMask(p.readytoProtectVolume) << ")\n";
+    std::cout << "  待保护卷(@0x8C):  0x" << std::hex << p.readytoProtectVolumeV2 << std::dec
+              << " (" << swf::VolumeConfigManager::FormatVolumeMask(p.readytoProtectVolumeV2) << ")\n";
     std::cout << "  已保护卷掩码:     0x" << std::hex << p.alreadyProtectVolume << std::dec
               << " (" << swf::VolumeConfigManager::FormatVolumeMask(p.alreadyProtectVolume) << ")\n";
+    std::cout << "  updatingTimeSet:  " << p.updatingTimeSet << "\n";
+    std::cout << "  updatingNotAfter: " << p.updatingTimeNotAfter
+              << "  " << swf::VolumeConfigManager::FormatUnixTime(p.updatingTimeNotAfter) << "\n";
     std::cout << "  diskNum:          " << static_cast<unsigned>(p.diskNum) << "\n";
     std::cout << "  stopProtect:      " << p.stopProtect << "\n";
     std::cout << "  needUpdate:       " << p.needUpdate << "\n";
@@ -133,6 +146,17 @@ int CmdStatus() {
                   << ver.patch << "." << ver.build << "\n";
     } else {
         std::cerr << "  GetVersion 失败: " << swf::LastErrorString(client.LastError()) << "\n";
+    }
+
+    uint8_t cfgVer = 0;
+    bool cfgVerSupported = false;
+    if (client.GetSupportedVolConfigVersion(cfgVer, cfgVerSupported)) {
+        if (cfgVerSupported) {
+            std::cout << "  配置协议版本:     v" << static_cast<unsigned>(cfgVer)
+                      << " (0x80002064 支持, 兼容 v2.7+)\n";
+        } else {
+            std::cout << "  配置协议版本:     v0/v1 Legacy (0x80002064 不支持, v2.0/v2.1 驱动)\n";
+        }
     }
 
     swf::SWFreezeDriverStatus st{};
@@ -587,7 +611,8 @@ int CmdConfigFreeze(const std::string& mode, const std::wstring& path) {
     return 0;
 }
 
-int CmdConfigVolumes(const std::string& spec, const std::wstring& path) {
+int CmdConfigVolumes(const std::string& spec, const std::wstring& path,
+                     swf::ConfigFormatMode mode) {
     uint32_t mask = 0;
     if (!swf::VolumeConfigManager::ParseVolumeMask(spec, mask)) {
         std::cerr << "无效的盘符列表: " << spec << "（示例: C、CD、CDE 或 none）\n";
@@ -600,14 +625,54 @@ int CmdConfigVolumes(const std::string& spec, const std::wstring& path) {
         std::cerr << err << "\n";
         return 1;
     }
-    info.readytoProtectVolume = mask;
+    swf::VolumeConfigManager::SetEffectiveProtectVolume(info, mask, mode);
     if (!swf::VolumeConfigManager::Save(path, info, true, err)) {
         std::cerr << err << "\n";
         return 1;
     }
+    const char* modeLabel = (mode == swf::ConfigFormatMode::LegacyV1)
+                                ? "Legacy v1"
+                                : (mode == swf::ConfigFormatMode::ModernV2 ? "Modern v2" : "AutoDual (v1+v2)");
     std::cout << "已更新待保护卷为 0x" << std::hex << mask << std::dec
               << " (" << swf::VolumeConfigManager::FormatVolumeMask(mask)
-              << ") 并重算 MD5（已备份为 .bak），重启后生效。\n";
+              << ") [模式: " << modeLabel
+              << ", configVersion=" << static_cast<unsigned>(info.configVersion)
+              << "] 并重算 MD5（已备份为 .bak），重启后生效。\n";
+    return 0;
+}
+
+int CmdConfigUpdatingTime(const std::string& arg, const std::wstring& path) {
+    swf::SWFreezeProtectInfo info{};
+    bool md5Ok = false;
+    std::string err;
+    if (!swf::VolumeConfigManager::Load(path, info, md5Ok, err)) {
+        std::cerr << err << "\n";
+        return 1;
+    }
+    if (arg == "off" || arg == "0") {
+        swf::VolumeConfigManager::SetUpdatingTimeWindow(info, false, 0);
+        if (!swf::VolumeConfigManager::Save(path, info, true, err)) {
+            std::cerr << err << "\n";
+            return 1;
+        }
+        std::cout << "已关闭临时免保护维护窗口 (updatingTimeSet=0) 并重算 MD5，重启后生效。\n";
+        return 0;
+    }
+    char* end = nullptr;
+    unsigned long long mins = std::strtoull(arg.c_str(), &end, 10);
+    if (arg.empty() || end == arg.c_str() || *end != '\0' || mins == 0 || mins > 525600ull) {
+        std::cerr << "参数错误：请指定 off 或 1..525600 之间的分钟数。\n";
+        return 1;
+    }
+    uint32_t notAfter = static_cast<uint32_t>(std::time(nullptr) + static_cast<std::time_t>(mins * 60ull));
+    swf::VolumeConfigManager::SetUpdatingTimeWindow(info, true, notAfter);
+    if (!swf::VolumeConfigManager::Save(path, info, true, err)) {
+        std::cerr << err << "\n";
+        return 1;
+    }
+    std::cout << "已启用 v2.7+ 临时免保护维护窗口 (" << mins << " 分钟，截止 "
+              << notAfter << " / " << swf::VolumeConfigManager::FormatUnixTime(notAfter)
+              << ") 并重算 MD5，重启后生效。\n";
     return 0;
 }
 
@@ -655,8 +720,51 @@ int RunSelfTest() {
     ok = check(!swf::VolumeConfigManager::VerifyMd5(cfg),
                "SWFreezeProtectInfo MD5 detects tamper") && ok;
 
-    // 4. 运行时结构体尺寸核对
+    // 4. 多版本配置协议 (v0/v1 vs v2.7+ v2) 兼容逻辑测试
+    swf::SWFreezeProtectInfo v1{};
+    swf::VolumeConfigManager::SetEffectiveProtectVolume(v1, 0x04, swf::ConfigFormatMode::LegacyV1);
+    ok = check(v1.configVersion == 0 && v1.readytoProtectVolume == 0x04 &&
+                   v1.readytoProtectVolumeV2 == 0 &&
+                   swf::VolumeConfigManager::GetEffectiveProtectVolume(v1) == 0x04,
+               "LegacyV1 volume mask & effective read") && ok;
+
+    swf::SWFreezeProtectInfo dual{};
+    swf::VolumeConfigManager::SetEffectiveProtectVolume(dual, 0x0C, swf::ConfigFormatMode::AutoDual);
+    ok = check(dual.readytoProtectVolume == 0x0C && dual.readytoProtectVolumeV2 == 0x0C &&
+                   swf::VolumeConfigManager::GetEffectiveProtectVolume(dual) == 0x0C,
+               "AutoDual mirrors @0x10 and @0x8C") && ok;
+
+    swf::SWFreezeProtectInfo v2{};
+    v2.readytoProtectVolume = 0x04;
+    swf::VolumeConfigManager::SetEffectiveProtectVolume(v2, 0x1C, swf::ConfigFormatMode::ModernV2);
+    ok = check(v2.configVersion == 2 && v2.readytoProtectVolume == 0x1C &&
+                   v2.readytoProtectVolumeV2 == 0x1C &&
+                   swf::VolumeConfigManager::GetEffectiveProtectVolume(v2) == 0x1C,
+               "ModernV2 upgrades configVersion to 2 and dual-writes") && ok;
+    // 验证 configVersion >= 1 时仅读 @0x8C
+    v2.readytoProtectVolume = 0x04;
+    ok = check(swf::VolumeConfigManager::GetEffectiveProtectVolume(v2) == 0x1C,
+               "configVersion >= 1 prioritizes @0x8C") && ok;
+
+    swf::VolumeConfigManager::SetUpdatingTimeWindow(v2, true, 1798243200u);
+    ok = check(v2.updatingTimeSet == 1 && v2.updatingTimeNotAfter == 1798243200u &&
+                   v2.configVersion >= 2,
+               "SetUpdatingTimeWindow enable") && ok;
+    ok = check(swf::VolumeConfigManager::FormatUnixTime(0) == "(未设置)" &&
+                   swf::VolumeConfigManager::FormatUnixTime(1798243200u).find("2026-") == 0,
+               "FormatUnixTime works") && ok;
+    swf::VolumeConfigManager::SetUpdatingTimeWindow(v2, false, 0);
+    ok = check(v2.updatingTimeSet == 0 && v2.updatingTimeNotAfter == 0,
+               "SetUpdatingTimeWindow disable") && ok;
+
+    // 5. 运行时结构体尺寸与新字段偏移核对
     ok = check(sizeof(swf::SWFreezeProtectInfo) == 1024, "sizeof(SWFreezeProtectInfo) == 1024") && ok;
+    ok = check(sizeof(swf::SWFreezeVolConfigVersion) == 1024, "sizeof(SWFreezeVolConfigVersion) == 1024") && ok;
+    ok = check(offsetof(swf::SWFreezeProtectInfo, configVersion) == 0x8B &&
+                   offsetof(swf::SWFreezeProtectInfo, readytoProtectVolumeV2) == 0x8C &&
+                   offsetof(swf::SWFreezeProtectInfo, updatingTimeSet) == 0x90 &&
+                   offsetof(swf::SWFreezeProtectInfo, updatingTimeNotAfter) == 0x94,
+               "SWFreezeProtectInfo v2 offsets (0x8B/0x8C/0x90/0x94)") && ok;
     ok = check(sizeof(swf::SWFreezeKeyResult) == 2048, "sizeof(SWFreezeKeyResult) == 2048") && ok;
     ok = check(sizeof(swf::SWFreezeThreadIdList) == 0x828, "sizeof(SWFreezeThreadIdList) == 0x828") && ok;
     ok = check(sizeof(swf::AlbendazoleWalkStackFrame) == 0xA4C, "sizeof(AlbendazoleWalkStackFrame) == 0xA4C") && ok;
@@ -750,11 +858,30 @@ int main(int argc, char* argv[]) {
     }
     if (cmd == "config-volumes") {
         if (argc < 3) {
-            std::cerr << "用法: SWFreezeCtrl.exe config-volumes <drives> [path]\n";
+            std::cerr << "用法: SWFreezeCtrl.exe config-volumes <drives> [path] [--v1|--v2]\n";
+            return 1;
+        }
+        std::wstring path = swf::kDefaultVolumeConfigPath;
+        swf::ConfigFormatMode mode = swf::ConfigFormatMode::AutoDual;
+        for (int i = 3; i < argc; ++i) {
+            std::string arg = argv[i];
+            if (arg == "--v1") {
+                mode = swf::ConfigFormatMode::LegacyV1;
+            } else if (arg == "--v2") {
+                mode = swf::ConfigFormatMode::ModernV2;
+            } else {
+                path = ToWide(argv[i]);
+            }
+        }
+        return CmdConfigVolumes(argv[2], path, mode);
+    }
+    if (cmd == "config-updating-time") {
+        if (argc < 3) {
+            std::cerr << "用法: SWFreezeCtrl.exe config-updating-time <off|minutes> [path]\n";
             return 1;
         }
         std::wstring path = argc >= 4 ? ToWide(argv[3]) : swf::kDefaultVolumeConfigPath;
-        return CmdConfigVolumes(argv[2], path);
+        return CmdConfigUpdatingTime(argv[2], path);
     }
 
     std::cerr << "未知命令: " << cmd << "\n使用 --help 查看可用命令。\n";

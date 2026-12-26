@@ -1,7 +1,10 @@
 #include "swfreeze_client.h"
 
+#include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <fstream>
 #include <vector>
 
@@ -210,6 +213,28 @@ bool SWFreezeClient::PopRedirectData(SWFreezeRedirectData& out, bool& hasData) {
     return true;
 }
 
+bool SWFreezeClient::GetSupportedVolConfigVersion(uint8_t& version, bool& supported) {
+    version = 0;
+    supported = false;
+    if (!IsOpen()) {
+        return false;
+    }
+    SWFreezeVolConfigVersion buf{};
+    DWORD bytes = 0;
+    if (dev_.IoControl(IOCTL_SWFREEZE_GET_VOL_CONFIG_VERSION,
+                       nullptr, 0,
+                       &buf, static_cast<DWORD>(sizeof(buf)),
+                       &bytes) &&
+        bytes >= sizeof(buf)) {
+        version = buf.version;
+        supported = true;
+    } else {
+        version = 0;
+        supported = false;
+    }
+    return true;
+}
+
 bool SWFreezeClient::FlushWppLog() {
     return dev_.IoControl(IOCTL_SWFREEZE_FLUSH_WPP_LOG, nullptr, 0, nullptr, 0);
 }
@@ -361,6 +386,72 @@ bool VolumeConfigManager::VerifyMd5(const SWFreezeProtectInfo& info) {
 
 void VolumeConfigManager::UpdateMd5(SWFreezeProtectInfo& info) {
     ComputeMd5(info, info.md5);
+}
+
+uint32_t VolumeConfigManager::GetEffectiveProtectVolume(const SWFreezeProtectInfo& info) {
+    // v2.7.4.2370 在 configVersion >= 1 时仅读取 @0x8C；旧版 v2.0/v2.1 仅读取 @0x10
+    return (info.configVersion >= 1) ? info.readytoProtectVolumeV2 : info.readytoProtectVolume;
+}
+
+void VolumeConfigManager::SetEffectiveProtectVolume(SWFreezeProtectInfo& info, uint32_t mask,
+                                                    ConfigFormatMode mode) {
+    switch (mode) {
+        case ConfigFormatMode::LegacyV1:
+            info.readytoProtectVolume   = mask;
+            info.configVersion          = 0;
+            info.readytoProtectVolumeV2 = 0;
+            info.updatingTimeSet        = 0;
+            info.updatingTimeNotAfter   = 0;
+            break;
+        case ConfigFormatMode::ModernV2:
+            info.readytoProtectVolume   = mask;
+            info.readytoProtectVolumeV2 = mask;
+            info.configVersion          = std::max<uint8_t>(info.configVersion, 2);
+            break;
+        case ConfigFormatMode::AutoDual:
+        default:
+            // 双写 @0x10 与 @0x8C：旧版读 @0x10，新版 v2 (>=1) 读 @0x8C，新版首次见 v0 会自动迁移到 @0x8C
+            info.readytoProtectVolume   = mask;
+            info.readytoProtectVolumeV2 = mask;
+            break;
+    }
+}
+
+void VolumeConfigManager::SetUpdatingTimeWindow(SWFreezeProtectInfo& info, bool enable,
+                                                uint32_t notAfterUnixSec) {
+    if (enable) {
+        const uint32_t effectiveMask = GetEffectiveProtectVolume(info);
+        info.readytoProtectVolume   = effectiveMask;
+        info.readytoProtectVolumeV2 = effectiveMask;
+        info.configVersion          = std::max<uint8_t>(info.configVersion, 2);
+        info.updatingTimeSet        = 1;
+        info.updatingTimeNotAfter   = notAfterUnixSec;
+    } else {
+        info.updatingTimeSet      = 0;
+        info.updatingTimeNotAfter = 0;
+    }
+}
+
+std::string VolumeConfigManager::FormatUnixTime(uint32_t unixSec) {
+    if (unixSec == 0) {
+        return "(未设置)";
+    }
+    std::time_t tt = static_cast<std::time_t>(unixSec);
+    std::tm lt{};
+#ifdef _WIN32
+    if (localtime_s(&lt, &tt) != 0) {
+        return "(无效时间戳)";
+    }
+#else
+    if (!localtime_r(&tt, &lt)) {
+        return "(无效时间戳)";
+    }
+#endif
+    char buf[64]{};
+    std::snprintf(buf, sizeof(buf), "%04d-%02d-%02d %02d:%02d:%02d (本地)",
+                  lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday,
+                  lt.tm_hour, lt.tm_min, lt.tm_sec);
+    return buf;
 }
 
 bool VolumeConfigManager::Load(const std::wstring& path, SWFreezeProtectInfo& out,

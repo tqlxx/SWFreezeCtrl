@@ -77,6 +77,8 @@ public:
     bool GetBsodInfo(SWFreezeBsodInfo& out);                             // 0x80002058
     bool GetThreadIds(SWFreezeThreadIdList& out);                        // 0x8000205C
     bool PopRedirectData(SWFreezeRedirectData& out, bool& hasData);      // 0x80002060
+    // 0x80002064: 若设备未打开返回 false；旧版驱动不支持该 IOCTL 时 supported=false, version=0 并返回 true
+    bool GetSupportedVolConfigVersion(uint8_t& version, bool& supported);
     bool FlushWppLog();                                                  // 0x80002194
 
 private:
@@ -121,6 +123,12 @@ public:
 };
 
 // VolumeInfo.config (_PROTECT_INFO) 读写与 MD5 校验工具
+enum class ConfigFormatMode {
+    AutoDual,   // 默认双写 @0x10 与 @0x8C，同时兼容旧版 v2.0/v2.1 与新版 v2.7.4+
+    LegacyV1,   // 显式写旧版格式（configVersion=0，清空 v2 字段）
+    ModernV2,   // 显式写新版 v2 格式（双写 @0x10 与 @0x8C，configVersion >= 2）
+};
+
 class VolumeConfigManager {
 public:
     static bool Load(const std::wstring& path, SWFreezeProtectInfo& out,
@@ -131,6 +139,14 @@ public:
     static void ComputeMd5(const SWFreezeProtectInfo& info, uint8_t out[16]);
     static bool VerifyMd5(const SWFreezeProtectInfo& info);
     static void UpdateMd5(SWFreezeProtectInfo& info);
+
+    // 多版本兼容读写辅助
+    static uint32_t GetEffectiveProtectVolume(const SWFreezeProtectInfo& info);
+    static void SetEffectiveProtectVolume(SWFreezeProtectInfo& info, uint32_t mask,
+                                          ConfigFormatMode mode = ConfigFormatMode::AutoDual);
+    static void SetUpdatingTimeWindow(SWFreezeProtectInfo& info, bool enable,
+                                      uint32_t notAfterUnixSec);
+    static std::string FormatUnixTime(uint32_t unixSec);
 
     // 盘符位掩码工具：bit 0 = A:, bit 2 = C:, ..., bit 25 = Z:
     static std::string FormatVolumeMask(uint32_t mask);

@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <cwchar>
 #include <deque>
 #include <iomanip>
@@ -67,6 +68,11 @@ enum ControlId : int {
     IDC_GRP_CFG_FREEZE,
     IDC_RAD_FREEZE_ON,
     IDC_RAD_FREEZE_OFF,
+    IDC_LBL_CFG_FORMAT,
+    IDC_CMB_CFG_FORMAT,
+    IDC_CHK_CFG_UPDTIME,
+    IDC_LBL_CFG_UPDTIME,
+    IDC_EDIT_CFG_UPDTIME,
     IDC_BTN_CFG_SAVE,
     IDC_BTN_CFG_SAVEAS,
     IDC_LBL_CFG_NOTE,
@@ -148,6 +154,11 @@ struct AppState {
     HWND grpCfgFreeze = nullptr;
     HWND radFreezeOn = nullptr;
     HWND radFreezeOff = nullptr;
+    HWND lblCfgFormat = nullptr;
+    HWND cmbCfgFormat = nullptr;
+    HWND chkCfgUpdTime = nullptr;
+    HWND lblCfgUpdTime = nullptr;
+    HWND editCfgUpdTime = nullptr;
     HWND btnCfgSave = nullptr;
     HWND btnCfgSaveAs = nullptr;
     HWND lblCfgNote = nullptr;
@@ -350,13 +361,23 @@ std::wstring FormatServiceLine(const wchar_t* label, const swf::ServiceInfo& inf
 }
 
 std::wstring FormatProtectInfoText(const swf::SWFreezeProtectInfo& p, bool md5Ok) {
+    const uint32_t effectiveVol = swf::VolumeConfigManager::GetEffectiveProtectVolume(p);
     std::wostringstream oss;
     oss << L"  MD5 (头部):       " << Utf8ToWide(swf::BytesToHex(p.md5, 16))
         << (md5Ok ? L" [校验通过]\r\n" : L" [校验失败!]\r\n");
-    oss << L"  待保护卷掩码:     0x" << std::hex << p.readytoProtectVolume << std::dec
+    oss << L"  configVersion:    " << static_cast<unsigned>(p.configVersion)
+        << (p.configVersion >= 2 ? L" (新版 v2.7+)\r\n" : (p.configVersion == 1 ? L" (过渡版 v1)\r\n" : L" (旧版 v2.0/v2.1)\r\n"));
+    oss << L"  生效待保护卷:     0x" << std::hex << effectiveVol << std::dec
+        << L" (" << Utf8ToWide(swf::VolumeConfigManager::FormatVolumeMask(effectiveVol)) << L")\r\n";
+    oss << L"  待保护卷(@0x10):  0x" << std::hex << p.readytoProtectVolume << std::dec
         << L" (" << Utf8ToWide(swf::VolumeConfigManager::FormatVolumeMask(p.readytoProtectVolume)) << L")\r\n";
+    oss << L"  待保护卷(@0x8C):  0x" << std::hex << p.readytoProtectVolumeV2 << std::dec
+        << L" (" << Utf8ToWide(swf::VolumeConfigManager::FormatVolumeMask(p.readytoProtectVolumeV2)) << L")\r\n";
     oss << L"  已保护卷掩码:     0x" << std::hex << p.alreadyProtectVolume << std::dec
         << L" (" << Utf8ToWide(swf::VolumeConfigManager::FormatVolumeMask(p.alreadyProtectVolume)) << L")\r\n";
+    oss << L"  updatingTimeSet:  " << p.updatingTimeSet << L"\r\n";
+    oss << L"  updatingNotAfter: " << p.updatingTimeNotAfter << L"  "
+        << Utf8ToWide(swf::VolumeConfigManager::FormatUnixTime(p.updatingTimeNotAfter)) << L"\r\n";
     oss << L"  diskNum:          " << static_cast<unsigned>(p.diskNum) << L"\r\n";
     oss << L"  stopProtect:      " << p.stopProtect << L"\r\n";
     oss << L"  needUpdate:       " << p.needUpdate << L"\r\n";
@@ -406,6 +427,17 @@ void ActionRefreshStatus(bool logSummary) {
                 << ver.patch << L"." << ver.build << L"\r\n";
         } else {
             oss << L"  GetVersion 失败:   " << Utf8ToWide(swf::LastErrorString(client.LastError())) << L"\r\n";
+        }
+
+        uint8_t cfgVer = 0;
+        bool cfgVerSupported = false;
+        if (client.GetSupportedVolConfigVersion(cfgVer, cfgVerSupported)) {
+            if (cfgVerSupported) {
+                oss << L"  配置协议版本:      v" << static_cast<unsigned>(cfgVer)
+                    << L" (0x80002064 支持, 兼容 v2.7+)\r\n";
+            } else {
+                oss << L"  配置协议版本:      v0/v1 Legacy (0x80002064 不支持, v2.0/v2.1 驱动)\r\n";
+            }
         }
 
         swf::SWFreezeDriverStatus st{};
@@ -653,16 +685,27 @@ void ActionCfgLoad() {
     g_app.currentConfig = info;
     g_app.hasLoadedConfig = true;
 
-    std::wstring md5Line = L"MD5 状态: " + Utf8ToWide(swf::BytesToHex(info.md5, 16)) +
-                           (md5Ok ? L"  [校验通过]" : L"  [校验失败! 保存时将重新计算]");
+    std::wstring verTag = (info.configVersion >= 2) ? L"v2 (新版 2.7+)"
+                          : (info.configVersion == 1 ? L"v1 (过渡版)" : L"v0 (旧版 2.0/2.1)");
+    std::wstring md5Line = L"MD5: " + Utf8ToWide(swf::BytesToHex(info.md5, 16)) +
+                           (md5Ok ? L" [校验通过]" : L" [校验失败!]") +
+                           L"  |  配置格式: " + verTag;
     SetWindowTextW(g_app.lblCfgMd5, md5Line.c_str());
-    SyncVolumeChecksFromMask(info.readytoProtectVolume);
+    SyncVolumeChecksFromMask(swf::VolumeConfigManager::GetEffectiveProtectVolume(info));
 
     bool freezeOn = (info.stopProtect == 0);
     SendMessageW(g_app.radFreezeOn, BM_SETCHECK, freezeOn ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(g_app.radFreezeOff, BM_SETCHECK, freezeOn ? BST_UNCHECKED : BST_CHECKED, 0);
 
-    LogLine(L"已读取并校验配置: " + path + (md5Ok ? L" (MD5 OK)" : L" (MD5 失配)"));
+    bool updOn = (info.updatingTimeSet != 0);
+    SendMessageW(g_app.chkCfgUpdTime, BM_SETCHECK, updOn ? BST_CHECKED : BST_UNCHECKED, 0);
+    if (info.updatingTimeNotAfter > 0) {
+        SetWindowTextW(g_app.editCfgUpdTime, std::to_wstring(info.updatingTimeNotAfter).c_str());
+    } else {
+        SetWindowTextW(g_app.editCfgUpdTime, L"+30");
+    }
+
+    LogLine(L"已读取并校验配置: " + path + L" [" + verTag + L"]" + (md5Ok ? L" (MD5 OK)" : L" (MD5 失配)"));
 }
 
 bool CollectConfigFromUi(swf::SWFreezeProtectInfo& out) {
@@ -679,7 +722,12 @@ bool CollectConfigFromUi(swf::SWFreezeProtectInfo& out) {
                     L"输入错误", MB_OK | MB_ICONWARNING);
         return false;
     }
-    out.readytoProtectVolume = mask;
+    LRESULT fmtIdx = SendMessageW(g_app.cmbCfgFormat, CB_GETCURSEL, 0, 0);
+    swf::ConfigFormatMode mode = swf::ConfigFormatMode::AutoDual;
+    if (fmtIdx == 1) mode = swf::ConfigFormatMode::LegacyV1;
+    else if (fmtIdx == 2) mode = swf::ConfigFormatMode::ModernV2;
+
+    swf::VolumeConfigManager::SetEffectiveProtectVolume(out, mask, mode);
     bool freezeOn = (SendMessageW(g_app.radFreezeOn, BM_GETCHECK, 0, 0) == BST_CHECKED);
     if (freezeOn) {
         out.stopProtect   = 0;
@@ -689,6 +737,36 @@ bool CollectConfigFromUi(swf::SWFreezeProtectInfo& out) {
         out.stopProtect   = 1;
         out.bNeedFreeze   = 0;
         out.bNeedUnFreeze = 1;
+    }
+
+    bool updOn = (SendMessageW(g_app.chkCfgUpdTime, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    if (updOn) {
+        std::string val = WideToUtf8(GetWindowTextStr(g_app.editCfgUpdTime));
+        uint32_t notAfter = 0;
+        if (!val.empty() && val[0] == '+') {
+            char* end = nullptr;
+            unsigned long long mins = std::strtoull(val.c_str() + 1, &end, 10);
+            if (end == val.c_str() + 1 || *end != '\0' || mins == 0 || mins > 525600ull) {
+                MessageBoxW(g_app.hwndMain,
+                            L"临时维护窗口时长无效！请输入如 +30（分钟数）或有效的 Unix 秒级时间戳。",
+                            L"输入错误", MB_OK | MB_ICONWARNING);
+                return false;
+            }
+            notAfter = static_cast<uint32_t>(std::time(nullptr) + static_cast<std::time_t>(mins * 60ull));
+        } else {
+            char* end = nullptr;
+            unsigned long long ts = std::strtoull(val.c_str(), &end, 10);
+            if (val.empty() || end == val.c_str() || *end != '\0' || ts == 0 || ts > 0xFFFFFFFFull) {
+                MessageBoxW(g_app.hwndMain,
+                            L"临时维护窗口截止时间无效！请输入如 +30（分钟数）或有效的 Unix 秒级时间戳。",
+                            L"输入错误", MB_OK | MB_ICONWARNING);
+                return false;
+            }
+            notAfter = static_cast<uint32_t>(ts);
+        }
+        swf::VolumeConfigManager::SetUpdatingTimeWindow(out, true, notAfter);
+    } else if (mode != swf::ConfigFormatMode::LegacyV1) {
+        swf::VolumeConfigManager::SetUpdatingTimeWindow(out, false, 0);
     }
     return true;
 }
@@ -1221,26 +1299,35 @@ void LayoutControls(int clientW, int clientH) {
         y += 34;
 
         MoveWindow(g_app.lblCfgMd5, p, y, pageW - 2 * p, 22, TRUE);
-        y += 30;
+        y += 28;
 
-        MoveWindow(g_app.grpCfgVols, p, y, pageW - 2 * p, 96, TRUE);
+        MoveWindow(g_app.grpCfgVols, p, y, pageW - 2 * p, 88, TRUE);
         int cx = p + 16;
         for (int i = 0; i < 6; ++i) {
-            MoveWindow(g_app.chkVol[i], cx, y + 26, 56, 22, TRUE);
+            MoveWindow(g_app.chkVol[i], cx, y + 22, 56, 22, TRUE);
             cx += 66;
         }
-        MoveWindow(g_app.lblCfgVolText, p + 16, y + 60, 225, 22, TRUE);
-        MoveWindow(g_app.editCfgVolText, p + 244, y + 57, 180, 24, TRUE);
-        y += 108;
+        MoveWindow(g_app.lblCfgVolText, p + 16, y + 54, 225, 22, TRUE);
+        MoveWindow(g_app.editCfgVolText, p + 244, y + 51, 180, 24, TRUE);
+        y += 96;
 
-        MoveWindow(g_app.grpCfgFreeze, p, y, pageW - 2 * p, 84, TRUE);
-        MoveWindow(g_app.radFreezeOn, p + 16, y + 24, pageW - 2 * p - 32, 22, TRUE);
-        MoveWindow(g_app.radFreezeOff, p + 16, y + 50, pageW - 2 * p - 32, 22, TRUE);
-        y += 98;
+        MoveWindow(g_app.grpCfgFreeze, p, y, pageW - 2 * p, 78, TRUE);
+        MoveWindow(g_app.radFreezeOn, p + 16, y + 22, pageW - 2 * p - 32, 22, TRUE);
+        MoveWindow(g_app.radFreezeOff, p + 16, y + 48, pageW - 2 * p - 32, 22, TRUE);
+        y += 86;
+
+        MoveWindow(g_app.lblCfgFormat, p, y + 4, 118, 20, TRUE);
+        MoveWindow(g_app.cmbCfgFormat, p + 122, y, 270, 140, TRUE);
+        y += 32;
+
+        MoveWindow(g_app.chkCfgUpdTime, p, y + 2, 290, 22, TRUE);
+        MoveWindow(g_app.lblCfgUpdTime, p + 296, y + 4, 150, 20, TRUE);
+        MoveWindow(g_app.editCfgUpdTime, p + 448, y + 1, 160, 24, TRUE);
+        y += 34;
 
         MoveWindow(g_app.btnCfgSave, p, y, 270, 32, TRUE);
         MoveWindow(g_app.btnCfgSaveAs, p + 280, y, 100, 32, TRUE);
-        y += 42;
+        y += 38;
         MoveWindow(g_app.lblCfgNote, p, y, pageW - 2 * p, 40, TRUE);
     }
 
@@ -1366,10 +1453,22 @@ void CreateAllControls(HWND hwnd) {
                                   BS_AUTORADIOBUTTON, p1, IDC_RAD_FREEZE_OFF, g_app.hFontUi);
     SendMessageW(g_app.radFreezeOn, BM_SETCHECK, BST_CHECKED, 0);
 
+    g_app.lblCfgFormat = MakeCtrl(0, L"STATIC", L"配置写入格式:", SS_LEFT, p1, IDC_LBL_CFG_FORMAT, g_app.hFontUi);
+    g_app.cmbCfgFormat = MakeCtrl(0, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, p1, IDC_CMB_CFG_FORMAT, g_app.hFontUi);
+    if (g_app.cmbCfgFormat) {
+        SendMessageW(g_app.cmbCfgFormat, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"自动兼容 (同步写入 v1+v2)"));
+        SendMessageW(g_app.cmbCfgFormat, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"旧版格式 v1 (v2.0/v2.1)"));
+        SendMessageW(g_app.cmbCfgFormat, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"新版格式 v2 (v2.7.4+)"));
+        SendMessageW(g_app.cmbCfgFormat, CB_SETCURSEL, 0, 0);
+    }
+    g_app.chkCfgUpdTime = MakeCtrl(0, L"BUTTON", L"启用临时免保护窗口 (v2.7+ updatingTime)", BS_AUTOCHECKBOX, p1, IDC_CHK_CFG_UPDTIME, g_app.hFontUi);
+    g_app.lblCfgUpdTime = MakeCtrl(0, L"STATIC", L"截止 (+分钟或时间戳):", SS_LEFT, p1, IDC_LBL_CFG_UPDTIME, g_app.hFontUi);
+    g_app.editCfgUpdTime = MakeCtrl(WS_EX_CLIENTEDGE, L"EDIT", L"+30", ES_AUTOHSCROLL, p1, IDC_EDIT_CFG_UPDTIME, g_app.hFontMono);
+
     g_app.btnCfgSave = MakeCtrl(0, L"BUTTON", L"保存配置（自动备份 .bak 并重算 MD5）", BS_PUSHBUTTON, p1, IDC_BTN_CFG_SAVE, g_app.hFontUi);
     g_app.btnCfgSaveAs = MakeCtrl(0, L"BUTTON", L"另存为...", BS_PUSHBUTTON, p1, IDC_BTN_CFG_SAVEAS, g_app.hFontUi);
     g_app.lblCfgNote = MakeCtrl(0, L"STATIC",
-                                L"说明: MD5 计算范围为 bytes[16..1023]（共 0x3F0 = 1008 字节），与 FrzInitializer::CheckConfigMd5 一致。\r\n"
+                                L"说明: MD5 范围 bytes[16..1023] (0x3F0 B)。自动兼容模式会同时写入 @0x10 与 @0x8C，兼顾 v2.0/v2.1 与 v2.7+。\r\n"
                                 L"修改 VolumeInfo.config 后需重启系统生效。",
                                 SS_LEFT, p1, IDC_LBL_CFG_NOTE, g_app.hFontUi);
 
@@ -1524,7 +1623,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         case WM_GETMINMAXINFO: {
             auto* mmi = reinterpret_cast<MINMAXINFO*>(lParam);
             mmi->ptMinTrackSize.x = 880;
-            mmi->ptMinTrackSize.y = 620;
+            mmi->ptMinTrackSize.y = 700;
             return 0;
         }
 
@@ -1627,7 +1726,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
     HWND hwnd = CreateWindowExW(
         0, kMainClassName, L"SeewoFreeze 驱动控制中心 (SWFreezeGui)",
         WS_OVERLAPPEDWINDOW,
-        CW_USEDEFAULT, CW_USEDEFAULT, 1000, 720,
+        CW_USEDEFAULT, CW_USEDEFAULT, 1000, 760,
         nullptr, nullptr, hInstance, nullptr);
     if (!hwnd || !g_app.controlsOk) {
         if (hwnd) DestroyWindow(hwnd);
@@ -1644,8 +1743,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 
     if (smokeTest) {
         bool ok = g_app.controlsOk && g_app.hwndTab && g_app.hwndStatus &&
-                  g_app.editStView && g_app.editCfgPath && g_app.editTmView &&
-                  g_app.editAlbView && g_app.editEvView && g_app.editLog;
+                  g_app.editStView && g_app.editCfgPath && g_app.cmbCfgFormat &&
+                  g_app.chkCfgUpdTime && g_app.editCfgUpdTime &&
+                  g_app.editTmView && g_app.editAlbView && g_app.editEvView && g_app.editLog;
         for (HWND pg : g_app.pages) {
             if (!pg) ok = false;
         }

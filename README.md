@@ -1,11 +1,21 @@
 # SWFreezeCtrl
 
-[![CI](https://github.com/xyqlt/SWFreezeCtrl/actions/workflows/ci.yml/badge.svg)](https://github.com/xyqlt/SWFreezeCtrl/actions/workflows/ci.yml)
+[![CI](https://github.com/tqlxx/SWFreezeCtrl/actions/workflows/ci.yml/badge.svg)](https://github.com/tqlxx/SWFreezeCtrl/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
 > **⚠️ 免责声明**：本工具仅供**学习交流、安全研究与技术探索**之用，严禁用于商业用途、生产环境或关键基础设施。继续使用前请务必阅读并同意完整 [免责声明 (DISCLAIMER.md)](./DISCLAIMER.md)。
 
-基于对 `SeewoFreeze`（希沃冰点还原 `2.0.4.1976`）驱动 PDB 符号及反汇编分析编写的 **x64 C++17 驱动控制程序**，支持与上层过滤驱动 `SWFreeze.sys`（`\\.\SWFreeze`）和下层过滤驱动 `SWFrzAlbendazole.sys`（`\\.\SWFrzAlbendazole`）通信、查询 SCM 服务状态，以及读写带 MD5 校验的 `VolumeInfo.config` 配置文件。
+基于对 `SeewoFreeze`（希沃冰点还原 `2.0.4.1976` / `2.1.0.2137` / `2.7.4.2370`）驱动 PDB 符号与反汇编分析编写的 **x64 C++17 驱动控制程序**，支持同时兼容旧版与新版驱动，与上层过滤驱动 `SWFreeze.sys`（`\\.\SWFreeze`）和下层过滤驱动 `SWFrzAlbendazole.sys`（`\\.\SWFrzAlbendazole`）通信、查询 SCM 服务状态，以及读写带 MD5 校验的 `VolumeInfo.config` 配置文件。
+
+## 多版本兼容说明
+
+| 驱动版本 | `0x80002064` (配置版本探测) | `VolumeInfo.config` 待保护卷字段 | 临时免保护维护窗口 | `0x80002330`（内部接口，已屏蔽） |
+| --- | :---: | --- | :---: | --- |
+| `v2.0.4.1976` | 不支持（按 `v0` 处理） | 仅读 `@0x10` | 无 | 入参 `0xB0` B |
+| `v2.1.0.2137` | 不支持（按 `v0` 处理） | 仅读 `@0x10` | 无 | 入参 `0xC0` B |
+| `v2.7.4.2370` | 支持（返回 `2`） | `configVersion >= 1` 时仅读 `@0x8C` | `@0x90` / `@0x94` (`updatingTime`) | 入参 `0xC0` B |
+
+> **双兼容策略**：默认（`AutoDual`）写入配置时同时同步 `@0x10` 与 `@0x8C` 两个字段并重算 MD5，因此同一份代码与配置流程可同时兼容旧版（`v2.0/v2.1`）与新版（`v2.7+`）。
 
 > 本仓库为独立开源研究项目，不包含任何第三方闭源程序、驱动程序、调试符号或专有资源。
 
@@ -92,9 +102,10 @@ SWFreezeGui.exe --smoke-test
 ### `VolumeInfo.config` 配置管理（重启生效）
 | 命令 | 说明 |
 | --- | --- |
-| `SWFreezeCtrl.exe config-read [path]` | 读取并校验 `VolumeInfo.config`（默认 `C:\ProgramData\SeewoFreezeKernelConfig\VolumeInfo.config`） |
+| `SWFreezeCtrl.exe config-read [path]` | 读取并校验 `VolumeInfo.config`（含 v2 字段解析） |
 | `SWFreezeCtrl.exe config-freeze <on\|off> [path]` | 修改冻结开关（`stopProtect` / `bNeedFreeze` / `bNeedUnFreeze`），自动创建 `.bak` 备份并重算 MD5 |
-| `SWFreezeCtrl.exe config-volumes <drives> [path]` | 修改待保护卷掩码（示例：`C`、`CD`、`none`），自动创建 `.bak` 备份并重算 MD5 |
+| `SWFreezeCtrl.exe config-volumes <drives> [path] [--v1\|--v2]` | 修改待保护卷掩码（示例：`C`、`CD`、`none`），默认双兼容写入 `@0x10` 与 `@0x8C` |
+| `SWFreezeCtrl.exe config-updating-time <off\|minutes> [path]` | 开启/关闭 v2.7+ 临时维护免保护窗口（`updatingTimeSet` / `updatingTimeNotAfter`） |
 
 ### 离线自检
 ```powershell
