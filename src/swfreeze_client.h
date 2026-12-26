@@ -153,4 +153,11 @@ public:
     static bool ParseVolumeMask(const std::string& spec, uint32_t& outMask);
 };
 
+// 系统电源控制辅助
+class SystemController {
+public:
+    // 启用 SE_SHUTDOWN_NAME 并调用 InitiateSystemShutdownExW 触发优雅重启（默认延迟 3 秒，可 shutdown /a 取消）
+    static bool RebootSystem(std::string& error, DWORD timeoutSeconds = 3);
+};
+
 }  // namespace swf

@@ -62,7 +62,7 @@ cmake --build build --config Release
 启动后无需立即提权（`asInvoker`）；若需与驱动通信或修改 `ProgramData` 配置，可点击右上角**「以管理员身份重启」**触发 UAC 提权。
 
 1. **状态总览**：查看 `SWFreeze` / `SWFrzAlbendazole` SCM 服务状态、驱动版本 (`0x80002004`)、运行状态 (`0x8000202C`)、`gConfigProtectVolInfo` (`0x80002008`)、`gBsodInfo` (`0x80002058`)，并提供启动遥测 (`0x80002038`)、初始化诊断 `KeyResult` (`0x80002028`) 及 WPP 日志刷新 (`0x80002194`) 快捷按钮。
-2. **保护配置 (`VolumeInfo.config`)**：浏览/读取/校验配置文件 MD5，通过 `C:`–`H:` 复选框或自定义盘符文本（`A`–`Z` / `none`）联动设置保护卷，切换冻结开关，支持「保存配置（自动备份 `.bak` 并重算 MD5）」与「另存为...」（重启后生效）。
+2. **保护配置 (`VolumeInfo.config`)**：浏览/读取/校验配置文件 MD5，通过 `C:`–`H:` 复选框或自定义盘符文本（`A`–`Z` / `none`）联动设置保护卷，切换冻结开关，支持「保存配置（自动备份 `.bak` 并重算 MD5，保存后可选立即重启）」、「**保存并重启**」与「另存为...」。
 3. **遥测与诊断**：一键查询 Pass-Through 统计 (`0x8000203C`)、驱动质量计数 (`0x80002040`)、磁盘满告警 (`0x80002044`)、出队重定向遥测 (`0x80002060`) 以及双驱动线程列表 (`0x8000205C`)。
 4. **防穿透监控 (`SWFrzAlbendazole`)**：开启下层监控 (`0x80002320`)、拉取调用栈帧 (`0x80002324`)、调用栈自测 (`0x8000232C`)，以及对指定 TID 触发 Special APC 栈捕获 (`0x80002334`)。
 5. **实时事件监听**：后台线程同时注册 `SWFreeze` 5 类事件 (`0x80002034`) 与 `Albendazole` 栈帧事件 (`0x80002328`)，支持事件到达后自动拉取详情并安全启停。
@@ -103,9 +103,10 @@ SWFreezeGui.exe --smoke-test
 | 命令 | 说明 |
 | --- | --- |
 | `SWFreezeCtrl.exe config-read [path]` | 读取并校验 `VolumeInfo.config`（含 v2 字段解析） |
-| `SWFreezeCtrl.exe config-freeze <on\|off> [path]` | 修改冻结开关（`stopProtect` / `bNeedFreeze` / `bNeedUnFreeze`），自动创建 `.bak` 备份并重算 MD5 |
-| `SWFreezeCtrl.exe config-volumes <drives> [path] [--v1\|--v2]` | 修改待保护卷掩码（示例：`C`、`CD`、`none`），默认双兼容写入 `@0x10` 与 `@0x8C` |
-| `SWFreezeCtrl.exe config-updating-time <off\|minutes> [path]` | 开启/关闭 v2.7+ 临时维护免保护窗口（`updatingTimeSet` / `updatingTimeNotAfter`） |
+| `SWFreezeCtrl.exe config-freeze <on\|off> [path] [--reboot]` | 修改冻结开关（`stopProtect` / `bNeedFreeze` / `bNeedUnFreeze`），自动创建 `.bak` 备份并重算 MD5（可加 `--reboot` 立即重启） |
+| `SWFreezeCtrl.exe config-volumes <drives> [path] [--v1\|--v2] [--reboot]` | 修改待保护卷掩码（示例：`C`、`CD`、`none`），默认双兼容写入 `@0x10` 与 `@0x8C` |
+| `SWFreezeCtrl.exe config-updating-time <off\|minutes> [path] [--reboot]` | 开启/关闭 v2.7+ 临时维护免保护窗口（`updatingTimeSet` / `updatingTimeNotAfter`） |
+| `SWFreezeCtrl.exe reboot [--yes]` | 启用 `SE_SHUTDOWN_NAME` 优雅重启计算机（3 秒缓冲，可 `shutdown /a` 取消） |
 
 > **为什么开启还原后仍能持久化修改 `VolumeInfo.config`？**  
 > `SWFreeze.sys` 在初始化时会调用 `SetBitmapDirectRWFile`，将 `\ProgramData\SeewoFreezeKernelConfig\VolumeInfo.config`、`ReservedArea.db`、`bsodt.config`（及新版 `bollan.dat` 等）**原本分配的物理簇**加入 `bitMap_Exceptional` 直通放行集合。只要用户态采用 **`OPEN_EXISTING` + 原地覆写 1024 字节 + `FlushFileBuffers`**（本工具已强制与官方 `FreezeVolConfigManager::WriteConfigInfo` 保持一致），写入会直达物理磁盘，重启后依然生效；若误用 `CREATE_ALWAYS` 截断或删除重建，可能会重新分配簇并被还原。

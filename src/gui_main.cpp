@@ -74,6 +74,7 @@ enum ControlId : int {
     IDC_LBL_CFG_UPDTIME,
     IDC_EDIT_CFG_UPDTIME,
     IDC_BTN_CFG_SAVE,
+    IDC_BTN_CFG_SAVE_REBOOT,
     IDC_BTN_CFG_SAVEAS,
     IDC_LBL_CFG_NOTE,
 
@@ -160,6 +161,7 @@ struct AppState {
     HWND lblCfgUpdTime = nullptr;
     HWND editCfgUpdTime = nullptr;
     HWND btnCfgSave = nullptr;
+    HWND btnCfgSaveReboot = nullptr;
     HWND btnCfgSaveAs = nullptr;
     HWND lblCfgNote = nullptr;
 
@@ -771,7 +773,7 @@ bool CollectConfigFromUi(swf::SWFreezeProtectInfo& out) {
     return true;
 }
 
-void ActionCfgSave(bool saveAs) {
+void ActionCfgSave(bool saveAs, bool rebootAfter) {
     swf::SWFreezeProtectInfo info{};
     if (!CollectConfigFromUi(info)) return;
 
@@ -791,9 +793,16 @@ void ActionCfgSave(bool saveAs) {
         path = pathBuf;
     } else {
         std::wstring prompt = L"即将覆盖写入:\n" + path +
-                              L"\n\n写入前会自动生成 .bak 备份并重新计算 MD5。\n配置将在系统重启后生效，确定继续？";
-        if (MessageBoxW(g_app.hwndMain, prompt.c_str(), L"确认保存配置",
-                        MB_YESNO | MB_ICONQUESTION) != IDYES) {
+                              L"\n\n写入前会自动生成 .bak 备份并重新计算 MD5。";
+        if (rebootAfter) {
+            prompt += L"\n保存成功后将立即重启计算机（3 秒倒计时，可运行 shutdown /a 取消）。";
+        } else {
+            prompt += L"\n配置将在系统重启后生效。";
+        }
+        prompt += L"\n\n确定继续？";
+        if (MessageBoxW(g_app.hwndMain, prompt.c_str(),
+                        rebootAfter ? L"确认保存并重启" : L"确认保存配置",
+                        MB_YESNO | (rebootAfter ? MB_ICONWARNING : MB_ICONQUESTION) | MB_DEFBUTTON2) != IDYES) {
             return;
         }
     }
@@ -810,6 +819,27 @@ void ActionCfgSave(bool saveAs) {
     std::wstring md5Line = L"MD5 状态: " + Utf8ToWide(swf::BytesToHex(info.md5, 16)) + L"  [已重算并保存]";
     SetWindowTextW(g_app.lblCfgMd5, md5Line.c_str());
     LogLine(L"已保存配置并重算 MD5: " + path + (saveAs ? L"" : L" (已备份 .bak)"));
+
+    if (saveAs) return;
+
+    bool doReboot = rebootAfter;
+    if (!doReboot) {
+        int ans = MessageBoxW(g_app.hwndMain,
+                              L"配置已保存并重算 MD5，需重启系统后生效。\n是否立即重启计算机？\n（触发后有 3 秒缓冲，可运行 shutdown /a 取消）",
+                              L"配置已保存",
+                              MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2);
+        doReboot = (ans == IDYES);
+    }
+
+    if (doReboot) {
+        std::string rbErr;
+        if (!swf::SystemController::RebootSystem(rbErr, 3)) {
+            LogLine(L"[错误] " + Utf8ToWide(rbErr));
+            MessageBoxW(g_app.hwndMain, Utf8ToWide(rbErr).c_str(), L"重启失败", MB_OK | MB_ICONERROR);
+        } else {
+            LogLine(L"已触发系统重启（3 秒后生效，可运行 shutdown /a 取消）。");
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1325,8 +1355,9 @@ void LayoutControls(int clientW, int clientH) {
         MoveWindow(g_app.editCfgUpdTime, p + 448, y + 1, 160, 24, TRUE);
         y += 34;
 
-        MoveWindow(g_app.btnCfgSave, p, y, 270, 32, TRUE);
-        MoveWindow(g_app.btnCfgSaveAs, p + 280, y, 100, 32, TRUE);
+        MoveWindow(g_app.btnCfgSave, p, y, 260, 32, TRUE);
+        MoveWindow(g_app.btnCfgSaveReboot, p + 270, y, 120, 32, TRUE);
+        MoveWindow(g_app.btnCfgSaveAs, p + 400, y, 100, 32, TRUE);
         y += 38;
         MoveWindow(g_app.lblCfgNote, p, y, pageW - 2 * p, 40, TRUE);
     }
@@ -1466,6 +1497,7 @@ void CreateAllControls(HWND hwnd) {
     g_app.editCfgUpdTime = MakeCtrl(WS_EX_CLIENTEDGE, L"EDIT", L"+30", ES_AUTOHSCROLL, p1, IDC_EDIT_CFG_UPDTIME, g_app.hFontMono);
 
     g_app.btnCfgSave = MakeCtrl(0, L"BUTTON", L"保存配置（自动备份 .bak 并重算 MD5）", BS_PUSHBUTTON, p1, IDC_BTN_CFG_SAVE, g_app.hFontUi);
+    g_app.btnCfgSaveReboot = MakeCtrl(0, L"BUTTON", L"保存并重启", BS_PUSHBUTTON, p1, IDC_BTN_CFG_SAVE_REBOOT, g_app.hFontUi);
     g_app.btnCfgSaveAs = MakeCtrl(0, L"BUTTON", L"另存为...", BS_PUSHBUTTON, p1, IDC_BTN_CFG_SAVEAS, g_app.hFontUi);
     g_app.lblCfgNote = MakeCtrl(0, L"STATIC",
                                 L"说明: MD5 范围 bytes[16..1023] (0x3F0 B)。自动兼容模式会同时写入 @0x10 与 @0x8C，兼顾 v2.0/v2.1 与 v2.7+。\r\n"
@@ -1564,10 +1596,11 @@ void HandleCommand(WORD id, WORD code) {
         case IDC_BTN_ST_FLUSH_ALB: ActionFlushWpp(true); break;
 
         // Tab 1
-        case IDC_BTN_CFG_BROWSE:   ActionCfgBrowse(); break;
-        case IDC_BTN_CFG_LOAD:     ActionCfgLoad(); break;
-        case IDC_BTN_CFG_SAVE:     ActionCfgSave(false); break;
-        case IDC_BTN_CFG_SAVEAS:   ActionCfgSave(true); break;
+        case IDC_BTN_CFG_BROWSE:      ActionCfgBrowse(); break;
+        case IDC_BTN_CFG_LOAD:        ActionCfgLoad(); break;
+        case IDC_BTN_CFG_SAVE:        ActionCfgSave(false, false); break;
+        case IDC_BTN_CFG_SAVE_REBOOT: ActionCfgSave(false, true); break;
+        case IDC_BTN_CFG_SAVEAS:      ActionCfgSave(true, false); break;
 
         // Tab 2
         case IDC_BTN_TM_PASSTHROUGH: ActionTmPassThrough(); break;
@@ -1745,6 +1778,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
         bool ok = g_app.controlsOk && g_app.hwndTab && g_app.hwndStatus &&
                   g_app.editStView && g_app.editCfgPath && g_app.cmbCfgFormat &&
                   g_app.chkCfgUpdTime && g_app.editCfgUpdTime &&
+                  g_app.btnCfgSaveReboot &&
                   g_app.editTmView && g_app.editAlbView && g_app.editEvView && g_app.editLog;
         for (HWND pg : g_app.pages) {
             if (!pg) ok = false;

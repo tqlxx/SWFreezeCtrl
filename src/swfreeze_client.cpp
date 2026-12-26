@@ -597,4 +597,53 @@ bool VolumeConfigManager::ParseVolumeMask(const std::string& spec, uint32_t& out
     return true;
 }
 
+// ---------------------------------------------------------------------------
+// SystemController
+// ---------------------------------------------------------------------------
+bool SystemController::RebootSystem(std::string& error, DWORD timeoutSeconds) {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &token)) {
+        error = "获取进程令牌失败 (OpenProcessToken): " + LastErrorString(GetLastError());
+        return false;
+    }
+
+    LUID luid{};
+    if (!LookupPrivilegeValueW(nullptr, SE_SHUTDOWN_NAME, &luid)) {
+        DWORD err = GetLastError();
+        CloseHandle(token);
+        error = "查询关机权限失败 (LookupPrivilegeValueW): " + LastErrorString(err);
+        return false;
+    }
+
+    TOKEN_PRIVILEGES tp{};
+    tp.PrivilegeCount = 1;
+    tp.Privileges[0].Luid = luid;
+    tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+
+    SetLastError(ERROR_SUCCESS);
+    BOOL adjOk = AdjustTokenPrivileges(token, FALSE, &tp, sizeof(tp), nullptr, nullptr);
+    DWORD adjErr = GetLastError();
+    CloseHandle(token);
+    if (!adjOk || adjErr != ERROR_SUCCESS) {
+        error = "启用关机权限失败 (AdjustTokenPrivileges，请确认以管理员身份运行): " +
+                LastErrorString(adjErr);
+        return false;
+    }
+
+    wchar_t reason[] = L"SWFreezeCtrl 配置已更新，正在重启系统以使保护配置生效。";
+    BOOL ok = InitiateSystemShutdownExW(
+        nullptr,
+        reason,
+        timeoutSeconds,
+        FALSE,  // 不强制关闭未保存应用
+        TRUE,   // 重启而非关机
+        SHTDN_REASON_MAJOR_APPLICATION | SHTDN_REASON_MINOR_RECONFIG | SHTDN_REASON_FLAG_PLANNED);
+    if (!ok) {
+        error = "触发系统重启失败 (InitiateSystemShutdownExW): " + LastErrorString(GetLastError());
+        return false;
+    }
+    error.clear();
+    return true;
+}
+
 }  // namespace swf

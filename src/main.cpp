@@ -62,9 +62,13 @@ void PrintUsage() {
         "  alb-capture-tid <tid>     对指定线程 ID 触发 Special APC 调用栈捕获 (0x80002334)\n\n"
         "【VolumeInfo.config 离线/重启生效配置（兼容 v2.0 / v2.1 / v2.7+）】\n"
         "  config-read [path]        读取并校验 VolumeInfo.config（含 v2 字段解析）\n"
-        "  config-freeze <on|off> [path]              切换冻结开关并重算 MD5（重启生效）\n"
-        "  config-volumes <drives> [path] [--v1|--v2] 设置待保护卷 (如 C、CD、none)，默认双兼容写入\n"
-        "  config-updating-time <off|minutes> [path]  设置 v2.7+ 临时维护免保护窗口（重启生效）\n\n"
+        "  config-freeze <on|off> [path] [--reboot]\n"
+        "                            切换冻结开关并重算 MD5（可加 --reboot 立即重启）\n"
+        "  config-volumes <drives> [path] [--v1|--v2] [--reboot]\n"
+        "                            设置待保护卷 (如 C、CD、none)，默认双兼容写入\n"
+        "  config-updating-time <off|minutes> [path] [--reboot]\n"
+        "                            设置 v2.7+ 临时维护免保护窗口（可加 --reboot 立即重启）\n"
+        "  reboot [--yes]            优雅重启计算机（3 秒缓冲，可 shutdown /a 取消）\n\n"
         "【其他】\n"
         "  --self-test               离线自检（结构体布局、MD5 向量、掩码转换与配置编解码）\n"
         "  --help / -h               显示本帮助信息\n";
@@ -582,7 +586,29 @@ int CmdConfigRead(const std::wstring& path) {
     return md5Ok ? 0 : 2;
 }
 
-int CmdConfigFreeze(const std::string& mode, const std::wstring& path) {
+int TriggerRebootNow() {
+    std::string rbErr;
+    if (!swf::SystemController::RebootSystem(rbErr, 3)) {
+        std::cerr << rbErr << "\n";
+        return 1;
+    }
+    std::cout << "已触发系统重启（3 秒缓冲，可运行 shutdown /a 取消）。\n";
+    return 0;
+}
+
+int CmdReboot(bool skipConfirm) {
+    if (!skipConfirm) {
+        std::cout << "即将优雅重启计算机（3 秒缓冲，可运行 shutdown /a 取消）。确认继续？[y/N]: " << std::flush;
+        std::string ans;
+        if (!std::getline(std::cin, ans) || ans.empty() || (ans[0] != 'y' && ans[0] != 'Y')) {
+            std::cout << "已取消重启。\n";
+            return 0;
+        }
+    }
+    return TriggerRebootNow();
+}
+
+int CmdConfigFreeze(const std::string& mode, const std::wstring& path, bool rebootAfter) {
     if (mode != "on" && mode != "off") {
         std::cerr << "参数错误：请指定 on 或 off。\n";
         return 1;
@@ -608,11 +634,11 @@ int CmdConfigFreeze(const std::string& mode, const std::wstring& path) {
         return 1;
     }
     std::cout << "已更新冻结开关为 [" << mode << "] 并重算 MD5（已备份为 .bak），重启后生效。\n";
-    return 0;
+    return rebootAfter ? TriggerRebootNow() : 0;
 }
 
 int CmdConfigVolumes(const std::string& spec, const std::wstring& path,
-                     swf::ConfigFormatMode mode) {
+                     swf::ConfigFormatMode mode, bool rebootAfter) {
     uint32_t mask = 0;
     if (!swf::VolumeConfigManager::ParseVolumeMask(spec, mask)) {
         std::cerr << "无效的盘符列表: " << spec << "（示例: C、CD、CDE 或 none）\n";
@@ -638,10 +664,10 @@ int CmdConfigVolumes(const std::string& spec, const std::wstring& path,
               << ") [模式: " << modeLabel
               << ", configVersion=" << static_cast<unsigned>(info.configVersion)
               << "] 并重算 MD5（已备份为 .bak），重启后生效。\n";
-    return 0;
+    return rebootAfter ? TriggerRebootNow() : 0;
 }
 
-int CmdConfigUpdatingTime(const std::string& arg, const std::wstring& path) {
+int CmdConfigUpdatingTime(const std::string& arg, const std::wstring& path, bool rebootAfter) {
     swf::SWFreezeProtectInfo info{};
     bool md5Ok = false;
     std::string err;
@@ -656,7 +682,7 @@ int CmdConfigUpdatingTime(const std::string& arg, const std::wstring& path) {
             return 1;
         }
         std::cout << "已关闭临时免保护维护窗口 (updatingTimeSet=0) 并重算 MD5，重启后生效。\n";
-        return 0;
+        return rebootAfter ? TriggerRebootNow() : 0;
     }
     char* end = nullptr;
     unsigned long long mins = std::strtoull(arg.c_str(), &end, 10);
@@ -673,7 +699,7 @@ int CmdConfigUpdatingTime(const std::string& arg, const std::wstring& path) {
     std::cout << "已启用 v2.7+ 临时免保护维护窗口 (" << mins << " 分钟，截止 "
               << notAfter << " / " << swf::VolumeConfigManager::FormatUnixTime(notAfter)
               << ") 并重算 MD5，重启后生效。\n";
-    return 0;
+    return rebootAfter ? TriggerRebootNow() : 0;
 }
 
 int RunSelfTest() {
@@ -883,38 +909,68 @@ int main(int argc, char* argv[]) {
     }
     if (cmd == "config-freeze") {
         if (argc < 3) {
-            std::cerr << "用法: SWFreezeCtrl.exe config-freeze <on|off> [path]\n";
+            std::cerr << "用法: SWFreezeCtrl.exe config-freeze <on|off> [path] [--reboot]\n";
             return 1;
         }
-        std::wstring path = argc >= 4 ? ToWide(argv[3]) : swf::kDefaultVolumeConfigPath;
-        return CmdConfigFreeze(argv[2], path);
+        std::wstring path = swf::kDefaultVolumeConfigPath;
+        bool rebootAfter = false;
+        for (int i = 3; i < argc; ++i) {
+            std::string arg = argv[i];
+            if (arg == "--reboot") {
+                rebootAfter = true;
+            } else {
+                path = ToWide(argv[i]);
+            }
+        }
+        return CmdConfigFreeze(argv[2], path, rebootAfter);
     }
     if (cmd == "config-volumes") {
         if (argc < 3) {
-            std::cerr << "用法: SWFreezeCtrl.exe config-volumes <drives> [path] [--v1|--v2]\n";
+            std::cerr << "用法: SWFreezeCtrl.exe config-volumes <drives> [path] [--v1|--v2] [--reboot]\n";
             return 1;
         }
         std::wstring path = swf::kDefaultVolumeConfigPath;
         swf::ConfigFormatMode mode = swf::ConfigFormatMode::AutoDual;
+        bool rebootAfter = false;
         for (int i = 3; i < argc; ++i) {
             std::string arg = argv[i];
             if (arg == "--v1") {
                 mode = swf::ConfigFormatMode::LegacyV1;
             } else if (arg == "--v2") {
                 mode = swf::ConfigFormatMode::ModernV2;
+            } else if (arg == "--reboot") {
+                rebootAfter = true;
             } else {
                 path = ToWide(argv[i]);
             }
         }
-        return CmdConfigVolumes(argv[2], path, mode);
+        return CmdConfigVolumes(argv[2], path, mode, rebootAfter);
     }
     if (cmd == "config-updating-time") {
         if (argc < 3) {
-            std::cerr << "用法: SWFreezeCtrl.exe config-updating-time <off|minutes> [path]\n";
+            std::cerr << "用法: SWFreezeCtrl.exe config-updating-time <off|minutes> [path] [--reboot]\n";
             return 1;
         }
-        std::wstring path = argc >= 4 ? ToWide(argv[3]) : swf::kDefaultVolumeConfigPath;
-        return CmdConfigUpdatingTime(argv[2], path);
+        std::wstring path = swf::kDefaultVolumeConfigPath;
+        bool rebootAfter = false;
+        for (int i = 3; i < argc; ++i) {
+            std::string arg = argv[i];
+            if (arg == "--reboot") {
+                rebootAfter = true;
+            } else {
+                path = ToWide(argv[i]);
+            }
+        }
+        return CmdConfigUpdatingTime(argv[2], path, rebootAfter);
+    }
+    if (cmd == "reboot") {
+        bool skipConfirm = false;
+        for (int i = 2; i < argc; ++i) {
+            if (std::string(argv[i]) == "--yes") {
+                skipConfirm = true;
+            }
+        }
+        return CmdReboot(skipConfirm);
     }
 
     std::cerr << "未知命令: " << cmd << "\n使用 --help 查看可用命令。\n";
