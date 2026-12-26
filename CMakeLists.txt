@@ -24,7 +24,6 @@ add_executable(SWFreezeGui WIN32
     src/md5.h
     src/app.rc
     src/app.ico
-    src/app.manifest
 )
 
 target_compile_definitions(SWFreezeGui PRIVATE UNICODE _UNICODE NOMINMAX _CRT_SECURE_NO_WARNINGS)
@@ -33,6 +32,7 @@ target_link_libraries(SWFreezeGui PRIVATE comctl32 advapi32 comdlg32 gdi32 shell
 if(MSVC)
     target_compile_options(SWFreezeCtrl PRIVATE /W4 /WX /utf-8)
     target_compile_options(SWFreezeGui PRIVATE /W4 /WX /utf-8)
+    target_link_options(SWFreezeGui PRIVATE /MANIFEST:NO)
 else()
     target_compile_options(SWFreezeCtrl PRIVATE -Wall -Wextra -Werror)
     target_compile_options(SWFreezeGui PRIVATE -Wall -Wextra -Werror -finput-charset=UTF-8 -fexec-charset=UTF-8)
