@@ -503,11 +503,37 @@ bool VolumeConfigManager::Save(const std::wstring& path, SWFreezeProtectInfo& in
         }
     }
 
+    // 关键：在还原开启状态下，SWFreeze.sys 通过 SetBitmapDirectRWFile 将
+    // VolumeInfo.config 原本分配的物理簇加入 bitMap_Exceptional 直通放行集合。
+    // 必须使用 OPEN_EXISTING + FILE_FLAG_WRITE_THROUGH 原地覆写 1024 字节，
+    // 严禁使用 CREATE_ALWAYS 截断/重分配簇（否则写入会落入重定向区并在重启后丢失）。
     HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ,
-                           nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+                           nullptr, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH,
+                           nullptr);
     if (h == INVALID_HANDLE_VALUE) {
-        error = "写入配置文件失败 (打开): " + LastErrorString(GetLastError());
-        return false;
+        DWORD openErr = GetLastError();
+        if (openErr != ERROR_FILE_NOT_FOUND) {
+            error = "写入配置文件失败 (打开): " + LastErrorString(openErr);
+            return false;
+        }
+        // 目标文件不存在（如「另存为...」新建离线配置）时才创建新文件
+        h = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ,
+                        nullptr, CREATE_NEW,
+                        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH,
+                        nullptr);
+        if (h == INVALID_HANDLE_VALUE) {
+            error = "写入配置文件失败 (创建): " + LastErrorString(GetLastError());
+            return false;
+        }
+    } else {
+        LARGE_INTEGER zero{};
+        if (!SetFilePointerEx(h, zero, nullptr, FILE_BEGIN)) {
+            DWORD seekErr = GetLastError();
+            CloseHandle(h);
+            error = "写入配置文件失败 (定位偏移 0): " + LastErrorString(seekErr);
+            return false;
+        }
     }
 
     DWORD written = 0;

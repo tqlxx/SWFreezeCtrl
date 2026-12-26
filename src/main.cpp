@@ -757,7 +757,40 @@ int RunSelfTest() {
     ok = check(v2.updatingTimeSet == 0 && v2.updatingTimeNotAfter == 0,
                "SetUpdatingTimeWindow disable") && ok;
 
-    // 5. 运行时结构体尺寸与新字段偏移核对
+    // 5. 临时文件 Save (CREATE_NEW -> OPEN_EXISTING 原地覆写) + Load 闭环测试
+    {
+        wchar_t tmpDir[MAX_PATH]{};
+        wchar_t tmpFile[MAX_PATH]{};
+        DWORD dirLen = GetTempPathW(MAX_PATH, tmpDir);
+        bool fsOk = false;
+        if (dirLen > 0 && dirLen < MAX_PATH && GetTempFileNameW(tmpDir, L"swf", 0, tmpFile) != 0) {
+            DeleteFileW(tmpFile);  // 删除空文件以先验证 CREATE_NEW 分支
+            std::wstring path = tmpFile;
+            std::string err;
+            swf::SWFreezeProtectInfo w1{};
+            swf::VolumeConfigManager::SetEffectiveProtectVolume(w1, 0x04, swf::ConfigFormatMode::AutoDual);
+            w1.stopProtect = 0;
+            bool ok1 = swf::VolumeConfigManager::Save(path, w1, false, err);
+
+            // 二次写入走 OPEN_EXISTING 原地覆写分支
+            swf::SWFreezeProtectInfo w2 = w1;
+            swf::VolumeConfigManager::SetEffectiveProtectVolume(w2, 0x0C, swf::ConfigFormatMode::ModernV2);
+            w2.stopProtect = 1;
+            bool ok2 = ok1 && swf::VolumeConfigManager::Save(path, w2, false, err);
+
+            swf::SWFreezeProtectInfo loaded{};
+            bool md5Ok = false;
+            bool ok3 = ok2 && swf::VolumeConfigManager::Load(path, loaded, md5Ok, err);
+            fsOk = ok3 && md5Ok && loaded.stopProtect == 1 &&
+                   loaded.configVersion == 2 &&
+                   loaded.readytoProtectVolume == 0x0C &&
+                   loaded.readytoProtectVolumeV2 == 0x0C;
+            DeleteFileW(tmpFile);
+        }
+        ok = check(fsOk, "VolumeConfigManager Save (CREATE_NEW + OPEN_EXISTING in-place) & Load") && ok;
+    }
+
+    // 6. 运行时结构体尺寸与新字段偏移核对
     ok = check(sizeof(swf::SWFreezeProtectInfo) == 1024, "sizeof(SWFreezeProtectInfo) == 1024") && ok;
     ok = check(sizeof(swf::SWFreezeVolConfigVersion) == 1024, "sizeof(SWFreezeVolConfigVersion) == 1024") && ok;
     ok = check(offsetof(swf::SWFreezeProtectInfo, configVersion) == 0x8B &&

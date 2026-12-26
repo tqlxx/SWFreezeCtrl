@@ -107,6 +107,9 @@ SWFreezeGui.exe --smoke-test
 | `SWFreezeCtrl.exe config-volumes <drives> [path] [--v1\|--v2]` | 修改待保护卷掩码（示例：`C`、`CD`、`none`），默认双兼容写入 `@0x10` 与 `@0x8C` |
 | `SWFreezeCtrl.exe config-updating-time <off\|minutes> [path]` | 开启/关闭 v2.7+ 临时维护免保护窗口（`updatingTimeSet` / `updatingTimeNotAfter`） |
 
+> **为什么开启还原后仍能持久化修改 `VolumeInfo.config`？**  
+> `SWFreeze.sys` 在初始化时会调用 `SetBitmapDirectRWFile`，将 `\ProgramData\SeewoFreezeKernelConfig\VolumeInfo.config`、`ReservedArea.db`、`bsodt.config`（及新版 `bollan.dat` 等）**原本分配的物理簇**加入 `bitMap_Exceptional` 直通放行集合。只要用户态采用 **`OPEN_EXISTING` + 原地覆写 1024 字节 + `FlushFileBuffers`**（本工具已强制与官方 `FreezeVolConfigManager::WriteConfigInfo` 保持一致），写入会直达物理磁盘，重启后依然生效；若误用 `CREATE_ALWAYS` 截断或删除重建，可能会重新分配簇并被还原。
+
 ### 离线自检
 ```powershell
 SWFreezeCtrl.exe --self-test
