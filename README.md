@@ -40,7 +40,7 @@
 # 命令行工具
 g++ -std=c++17 -O2 -Wall -Wextra -Werror -DUNICODE -D_UNICODE -DNOMINMAX -D_CRT_SECURE_NO_WARNINGS `
     src/main.cpp src/swfreeze_client.cpp -o SWFreezeCtrl.exe `
-    -ladvapi32 -static-libgcc -static-libstdc++
+    -ladvapi32 -static -static-libgcc -static-libstdc++
 
 # 图形界面工具
 windres src/app.rc -O coff -o app.res
@@ -48,7 +48,7 @@ g++ -std=c++17 -O2 -Wall -Wextra -Werror -mwindows -municode -DUNICODE -D_UNICOD
     -finput-charset=UTF-8 -fexec-charset=UTF-8 `
     src/gui_main.cpp src/swfreeze_client.cpp app.res -o SWFreezeGui.exe `
     -lcomctl32 -ladvapi32 -lcomdlg32 -lgdi32 -lshell32 `
-    -static-libgcc -static-libstdc++
+    -static -static-libgcc -static-libstdc++
 ```
 
 ### CMake

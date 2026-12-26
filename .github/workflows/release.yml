@@ -39,6 +39,15 @@ jobs:
           cmake --build build
           ./build/SWFreezeCtrl.exe --self-test
           ./build/SWFreezeGui.exe --smoke-test
+          for exe in build/SWFreezeCtrl.exe build/SWFreezeGui.exe; do
+            echo "=== DLL imports: $exe ==="
+            imports="$(objdump -p "$exe" | grep 'DLL Name:' || true)"
+            echo "$imports"
+            if echo "$imports" | grep -Eqi 'libwinpthread|libstdc\+\+|libgcc'; then
+              echo "ERROR: $exe has unexpected MinGW runtime DLL dependency!"
+              exit 1
+            fi
+          done
 
       - name: Package zip & checksums
         id: pkg

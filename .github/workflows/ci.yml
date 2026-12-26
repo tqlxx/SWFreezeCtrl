@@ -81,6 +81,18 @@ jobs:
           ./build-mingw/SWFreezeCtrl.exe --help
           ./build-mingw/SWFreezeGui.exe --smoke-test
 
+      - name: Verify no MinGW runtime DLL dependencies
+        run: |
+          for exe in build-mingw/SWFreezeCtrl.exe build-mingw/SWFreezeGui.exe; do
+            echo "=== DLL imports: $exe ==="
+            imports="$(objdump -p "$exe" | grep 'DLL Name:' || true)"
+            echo "$imports"
+            if echo "$imports" | grep -Eqi 'libwinpthread|libstdc\+\+|libgcc'; then
+              echo "ERROR: $exe has unexpected MinGW runtime DLL dependency!"
+              exit 1
+            fi
+          done
+
       - name: Upload MinGW artifacts
         uses: actions/upload-artifact@v4
         with:
